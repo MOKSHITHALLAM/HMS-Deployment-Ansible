@@ -1,0 +1,101 @@
+---
+- name: Hospital Management System Deployment
+  hosts: localhost
+  connection: local
+  gather_facts: yes
+
+  vars:
+    k8s_manifest_path: "../k8s/hms-deployment.yaml"
+    frontend_nodeport: 30082
+    backend_nodeport: 30083
+    frontend_image: "hospital-frontend:v1"
+    backend_image: "hospital-backend:v1"
+
+  tasks:
+    - name: Gather system facts
+      ansible.builtin.setup:
+
+    - name: Ensure Docker service is running
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: yes
+      become: yes
+
+    - name: Build Frontend Docker Image
+      community.docker.docker_image:
+        name: "{{ frontend_image }}"
+        build:
+          path: ../frontend
+        source: build
+        state: present
+
+    - name: Build Backend Docker Image
+      community.docker.docker_image:
+        name: "{{ backend_image }}"
+        build:
+          path: ../backend
+        source: build
+        state: present
+
+    - name: Start Minikube (if not running)
+      shell: |
+        if ! minikube status 2>/dev/null | grep -q "Running"; then
+          echo "Starting Minikube using Docker driver..."
+          minikube start --driver=docker --memory=4000 --cpus=2
+        else
+          echo "Minikube already running."
+        fi
+      args:
+        executable: /bin/bash
+
+    - name: Configure Minikube to use local Docker images
+      shell: |
+        eval $(minikube docker-env)
+      args:
+        executable: /bin/bash
+
+    - name: Copy Kubernetes deployment file
+      ansible.builtin.copy:
+        src: "{{ k8s_manifest_path }}"
+        dest: /tmp/hms-deployment.yaml
+        force: yes
+
+    - name: Apply Kubernetes manifests
+      shell: kubectl apply -f /tmp/hms-deployment.yaml
+      args:
+        executable: /bin/bash
+
+    - name: Wait for all pods to be running
+      shell: |
+        kubectl get pods --no-headers | grep -v Running || true
+      register: pod_status
+      until: pod_status.stdout == ""
+      retries: 30
+      delay: 10
+      args:
+        executable: /bin/bash
+
+    - name: Display all services
+      shell: kubectl get svc
+      register: svc_output
+      args:
+        executable: /bin/bash
+
+    - name: Print services table
+      debug:
+        msg: "{{ svc_output.stdout }}"
+
+    - name: Get Minikube IP
+      shell: minikube ip
+      register: minikube_ip
+      args:
+        executable: /bin/bash
+
+    - name: Show access URLs
+      debug:
+        msg:
+          - "✅ Frontend: http://{{ minikube_ip.stdout }}:{{ frontend_nodeport }}/"
+          - "✅ Backend: http://{{ minikube_ip.stdout }}:{{ backend_nodeport }}/"
+          - "✅ Run 'minikube service frontend' to access the frontend"
+          - "✅ Run 'minikube service backend' to access the backend"
